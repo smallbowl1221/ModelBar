@@ -4,6 +4,13 @@ English · [繁體中文](README.zh-TW.md)
 
 ModelBar is a native macOS menu bar app for monitoring GPU utilization, unified memory, memory pressure, and local AI inference services on Apple Silicon. Click the chip icon to see live metrics, view loaded models, and unload models on supported services.
 
+## Screenshots
+
+<p>
+  <a href="docs/screenshots/overview-en.png"><img src="docs/screenshots/overview-en.png" width="300" alt="ModelBar menu bar panel showing unified memory, GPU usage, a local service, and top system processes"></a>
+  <a href="docs/screenshots/settings-en.png"><img src="docs/screenshots/settings-en.png" width="400" alt="ModelBar general settings in dark appearance, including menu bar format, polling intervals, and language"></a>
+</p>
+
 ## Build and install
 
 ModelBar requires Apple Silicon, macOS 14 or later, and Apple Command Line Tools with Swift 6.0 or later. Swift Package Manager handles the build from the terminal. The project has zero external package dependencies.

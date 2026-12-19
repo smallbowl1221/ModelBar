@@ -4,6 +4,13 @@
 
 ModelBar 是 Apple Silicon 專用的 macOS 選單列工具，可查看 GPU 使用率、統一記憶體、記憶體壓力和本機 AI 模型服務。應用程式預設使用繁體中文（台灣），可切換英文，並跟隨系統淺色或深色外觀。
 
+## 介面截圖
+
+<p>
+  <a href="docs/screenshots/overview-zh-TW.png"><img src="docs/screenshots/overview-zh-TW.png" width="300" alt="ModelBar 選單列面板，顯示統一記憶體、GPU 使用率、本機服務與系統程序排行"></a>
+  <a href="docs/screenshots/settings-zh-TW.png"><img src="docs/screenshots/settings-zh-TW.png" width="400" alt="ModelBar 深色模式的一般設定，包含選單列格式、更新頻率與介面語言"></a>
+</p>
+
 ## 啟動、編譯與安裝
 
 需使用 Apple Silicon Mac、macOS 14 以上，以及含 Swift 6.0 以上版本的 Apple Command Line Tools。專案可直接從終端機編譯，適用於無第三方套件的環境。
