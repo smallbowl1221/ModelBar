@@ -160,13 +160,40 @@ private struct ProviderEditor: View {
         kind.defaultPort == nil || UInt16(draft.port).flatMap { LocalEndpoint(host: draft.host, port: $0) } != nil
     }
 
+    private var canSave: Bool {
+        valid && !draft.saving && (!kind.acceptsAPIKey || model.credentialsLoaded)
+    }
+
+    private var keychainStatus: String {
+        if !model.credentialsLoaded {
+            return model.t("正在讀取 macOS 鑰匙圈…", "Reading the macOS Keychain…")
+        }
+        if model.tokens[kind] == nil {
+            return model.t("儲存後，重開 ModelBar 會自動使用此 Key。",
+                           "ModelBar will remember the key across restarts after you save.")
+        }
+        return model.t("已儲存在 macOS 鑰匙圈，重開時會自動使用。清空欄位後儲存即可移除。",
+                       "Saved in the macOS Keychain and used automatically on restart. Clear the field and save to remove it.")
+    }
+
     var body: some View {
         Toggle(model.t("啟用偵測", "Enable detection"), isOn: $draft.enabled)
+            .disabled(draft.saving)
         if kind.defaultPort != nil {
             TextField(model.t("本機 Host", "Local host"), text: $draft.host)
+                .disabled(draft.saving)
             TextField("Port", text: $draft.port)
-            if kind == .omlx || kind == .lmStudio || kind == .llama {
-                SecureField(model.t("Bearer token（本次啟動）", "Bearer token (this session)"), text: $draft.token)
+                .disabled(draft.saving)
+            if kind.acceptsAPIKey {
+                SecureField("API Key", text: $draft.token)
+                    .disabled(!model.credentialsLoaded || draft.saving)
+                    .onSubmit(saveSettings)
+                    .onChange(of: model.tokens[kind]) { previous, current in
+                        if draft.token == (previous ?? "") { draft.token = current ?? "" }
+                    }
+                if model.credentialErrors[kind] == nil {
+                    Text(keychainStatus).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Text(model.t("支援 localhost、127.0.0.1 和 ::1。", "Supports localhost, 127.0.0.1, and ::1."))
                 .font(.caption).foregroundStyle(.secondary)
@@ -178,13 +205,25 @@ private struct ProviderEditor: View {
             Text(model.t("請輸入 loopback Host 與 1–65535 的 Port。", "Use a loopback host and port 1–65535."))
                 .font(.caption).foregroundStyle(.red)
         }
-        Button(model.t("套用", "Apply")) {
-            model.saveProvider(kind, settings: ProviderSettings(enabled: draft.enabled, host: draft.host, port: UInt16(draft.port)),
-                               token: draft.token)
-            draft.saved = true
+        Button(model.t("儲存設定", "Save settings"), action: saveSettings)
+            .disabled(!canSave)
+        if let error = model.credentialErrors[kind] {
+            Text(model.t("鑰匙圈 · ", "Keychain · ") + error)
+                .font(.caption).foregroundStyle(.red)
         }
-        .disabled(!valid)
-        if draft.saved { Text(model.t("已套用", "Applied")).font(.caption).foregroundStyle(.secondary) }
+        if draft.saved { Text(model.t("設定已儲存", "Settings saved")).font(.caption).foregroundStyle(.secondary) }
+    }
+
+    private func saveSettings() {
+        guard canSave else { return }
+        draft.saved = false
+        draft.saving = true
+        let settings = ProviderSettings(enabled: draft.enabled, host: draft.host, port: UInt16(draft.port))
+        let token = draft.token
+        Task {
+            draft.saved = await model.saveProvider(kind, settings: settings, token: token)
+            draft.saving = false
+        }
     }
 }
 
@@ -196,6 +235,7 @@ private final class ProviderDraft: ObservableObject {
     @Published var port: String
     @Published var token: String
     @Published var saved = false
+    @Published var saving = false
 
     init(settings: ProviderSettings, token: String) {
         enabled = settings.enabled

@@ -41,8 +41,8 @@ public struct ServiceMonitor: Sendable {
         return ScanResult(services: services, processes: processes)
     }
 
-    private func scan(kind: ProviderKind, adapter: (any ModelProvider)?, settings: ProviderSettings,
-                      token: String?, processes: [ProcessMetrics]) async -> [ServiceSnapshot] {
+    func scan(kind: ProviderKind, adapter: (any ModelProvider)?, settings: ProviderSettings,
+              token: String?, processes: [ProcessMetrics]) async -> [ServiceSnapshot] {
         let candidates = processes.filter { $0.provider == kind }
         let fallback = ProcessProvider(kind: kind)
         guard let adapter else { return candidates.map(fallback.snapshot) }
@@ -89,7 +89,37 @@ public struct ServiceMonitor: Sendable {
             !hasServiceAncestor(process, among: remaining, servicePIDs: servicePIDs)
         }.map(fallback.snapshot))
         if results.isEmpty, let failed, kind != .mlx && kind != .llama { results.append(failed) }
-        return results
+        return kind == .omlx ? consolidateOMLX(results, processes: processes) : results
+    }
+
+    private func consolidateOMLX(_ rows: [ServiceSnapshot], processes: [ProcessMetrics]) -> [ServiceSnapshot] {
+        let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        var preferred: [ProcessIdentity: ServiceSnapshot] = [:]
+        var unlinked: [ServiceSnapshot] = []
+
+        for row in rows {
+            guard var process = row.process else {
+                unlinked.append(row)
+                continue
+            }
+            var root = process.id
+            // The app launcher and its API process share an oMLX ancestor. Keep the API row.
+            for _ in 0..<8 {
+                guard let parent = byPID[process.parent], parent.pid > 1, parent.uid == process.uid,
+                      (parent.id.startSeconds, parent.id.startMicroseconds) <=
+                        (process.id.startSeconds, process.id.startMicroseconds) else { break }
+                if parent.provider == .omlx { root = parent.id }
+                process = parent
+            }
+            if let current = preferred[root], omlxRank(current) >= omlxRank(row) { continue }
+            preferred[root] = row
+        }
+        return unlinked + Array(preferred.values)
+    }
+
+    private func omlxRank(_ service: ServiceSnapshot) -> Int {
+        if service.evidence == .api { return service.detail == nil ? 3 : 2 }
+        return service.endpoint == nil ? 0 : 1
     }
 
     private func hasServiceAncestor(_ process: ProcessMetrics, among candidates: [ProcessMetrics],
@@ -113,7 +143,8 @@ public struct ServiceMonitor: Sendable {
     }
 
     public func unload(_ request: ReleaseRequest) async throws -> UnloadOutcome {
-        guard let endpoint = request.service.endpoint, let provider = providers[request.service.kind] else {
+        guard request.selection != .allModels,
+              let endpoint = request.service.endpoint, let provider = providers[request.service.kind] else {
             throw ProviderError.unsupported
         }
         let mode: UnloadMode?
@@ -140,5 +171,14 @@ public struct ServiceMonitor: Sendable {
         }
         return try await provider.unload(request.modelID, at: ProviderTarget(endpoint: endpoint, token: request.token,
                                              process: request.service.process), confirmedDeferred: request.confirmedDeferred)
+    }
+
+    func unloadAll(_ request: ReleaseRequest) async throws -> [ReleaseResult] {
+        guard request.selection == .allModels, request.service.serviceUnload == .manual,
+              let endpoint = request.service.endpoint, let provider = providers[request.service.kind] else {
+            throw ProviderError.unsupported
+        }
+        let target = ProviderTarget(endpoint: endpoint, token: request.token, process: request.service.process)
+        return try await provider.unloadAll(at: target)
     }
 }

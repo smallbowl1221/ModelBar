@@ -40,7 +40,7 @@ Enable **Launch at login** in Settings to register ModelBar with macOS. ModelBar
 - Open **Details** for memory categories, sampled CPU utilization, and process information including PID, parent PID, physical footprint, RSS, local ports, and available executable paths.
 - Open **Settings** to change the menu bar format, language, appearance, polling, and individual service settings. The app starts in Traditional Chinese (Taiwan) and offers English. The system polling interval defaults to 3 seconds, and the service and process scan interval defaults to 24 seconds. Service connections use `localhost`, `127.0.0.1`, or `::1`.
 - **Release idle models** checks activity again before requesting unload from eligible services. The result shows estimated system memory use before and after the operation and the difference between those readings.
-- For oMLX, click **Unload** next to a loaded model to send the request immediately. oMLX can interrupt inference for that model. If your server requires authentication, enter its API key in **Settings → Services → oMLX** for the current session.
+- Each oMLX server appears on one card. Click **Unload** next to a model, or use **Unload all models** to release the server's currently loaded models. oMLX can interrupt inference for the selected models. If authentication is required, enter the API key in **Settings → Services → oMLX** and click **Save settings**. ModelBar confirms when the key is stored and reads it automatically on restart.
 - Where process termination is available, ModelBar asks for confirmation, checks ownership and process identity, and sends one `SIGTERM`. It reports whether the process exited.
 - Run `dist/ModelBar.app/Contents/MacOS/ModelBar --diagnostics` for a one-time, read-only system and service summary.
 
@@ -50,7 +50,7 @@ Enable **Launch at login** in Settings to register ModelBar with macOS. ModelBar
 | --- | --- | --- |
 | ComfyUI | Defaults to port 8188. Reads `/system_stats` and `/queue`. Running or queued workflows count as busy. Loaded model names and per-model memory are unavailable through these routes. | Requests `/free` when the queue is empty. ComfyUI handles model unload and inference cache cleanup. ModelBar reports that the server accepted the request. |
 | Ollama | Defaults to port 11434. Reads loaded models and runner memory estimates from `/api/ps`. Per-model activity is unavailable. | After manual confirmation, sends an empty generate request with `keep_alive: 0`. Ollama can wait for active requests to finish. ModelBar checks the loaded list for completion. |
-| oMLX | Defaults to port 8000 and also detects local listener ports. Reads `loaded_models` from `/api/status` and model types from `/v1/models/status` when available. | The per-model **Unload** button sends `POST /v1/models/{model_id}/unload`, including while inference is active. ModelBar checks the loaded list for completion. |
+| oMLX | Defaults to port 8000 and also detects local listener ports. Reads `loaded_models` from `/api/status` and model types from `/v1/models/status` when available. | Uses `POST /v1/models/{model_id}/unload` for individual and bulk unloads, including while inference is active. Bulk unload refreshes the list first and reports the result for each model. |
 | LM Studio | Defaults to port 1234. Reads loaded instances from `/api/v1/models`. Activity may be unknown. | Supports confirmed process termination when ModelBar can identify a process owned by the current user. |
 | llama.cpp | Defaults to port 8080. Reads `/models` from detected servers and consults `/slots` for direct servers when available. Router model residency and activity are tracked separately. | Supports confirmed process termination when activity is unreported or idle. |
 | MLX / MLX-LM | Defaults to port 8000. Reads `/v1/models` from identified MLX processes. Residency is shown as unknown when the API lists available models. | Supports confirmed termination of identified processes owned by the current user. |
@@ -62,7 +62,7 @@ Enable **Launch at login** in Settings to register ModelBar with macOS. ModelBar
 - **Swap and pressure** use `vm.swapusage`, the macOS pressure level, and Dispatch memory pressure events. Readings appear as unavailable when the system cannot provide them.
 - **GPU metrics** come from available IOKit `PerformanceStatistics` fields. GPU activity is system-wide, and GPU memory shares the unified memory pool. Driver support varies.
 - **Process and model measurements** are displayed separately. Process footprint comes from `proc_pid_rusage`, and the process table also shows resident memory when available. Model memory comes from service-reported measurements. Per-model use is shown as unknown when the service cannot report it.
-- **Local data** stays on the machine. HTTP requests have timeouts and response size limits, use loopback addresses, and reject redirects. API keys entered into the app live in memory for the current session. Launch arguments and API keys stay out of saved preferences.
+- **Local data** stays on the machine. HTTP requests have timeouts and response size limits, use loopback addresses, and reject redirects. Service API keys are stored in the local macOS Keychain. To remove a saved key, clear the field in Settings and click **Save settings**.
 
 ## Project structure
 

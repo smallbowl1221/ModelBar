@@ -61,23 +61,54 @@ public struct OMLXProvider: ModelProvider {
                           unload: unloadPath(for: name) == nil ? nil : .manual)
         }
         return ServiceSnapshot(kind: kind, endpoint: target.endpoint, process: target.process,
-                               state: status.state, evidence: .api, models: models, version: status.version)
+                               state: status.state, evidence: .api, models: models,
+                               serviceUnload: .manual, version: status.version)
     }
 
     public func unload(_ modelID: String?, at target: ProviderTarget,
                        confirmedDeferred: Bool) async throws -> UnloadOutcome {
-        guard let modelID, let path = unloadPath(for: modelID) else { throw ProviderError.unsupported }
+        guard let modelID else { throw ProviderError.unsupported }
+        try await requestUnload(modelID, at: target)
+        return try await pendingModels([modelID], at: target).isEmpty ? .verified : .pending
+    }
+
+    public func unloadAll(at target: ProviderTarget) async throws -> [ReleaseResult] {
+        let loaded = try await currentStatus(target).loaded_models
+        guard !loaded.isEmpty else { throw ProviderError.noLongerLoaded }
+        var errors: [String: ProviderError] = [:]
+        for modelID in loaded {
+            try Task.checkCancellation()
+            do {
+                try await requestUnload(modelID, at: target)
+            } catch {
+                errors[modelID] = error as? ProviderError ?? .notVerified
+            }
+        }
+        let pending = try await pendingModels(Set(loaded).subtracting(errors.keys), at: target)
+        return loaded.map { id in
+            if let error = errors[id] { return ReleaseResult(name: id, outcome: nil, error: error) }
+            return ReleaseResult(name: id, outcome: pending.contains(id) ? .pending : .verified, error: nil)
+        }
+    }
+
+    private func requestUnload(_ modelID: String, at target: ProviderTarget) async throws {
+        guard let path = unloadPath(for: modelID) else { throw ProviderError.unsupported }
         let receipt = try await http.json(UnloadReceipt.self, at: target.endpoint, path: path,
                                           token: target.token, body: Data())
         guard receipt.model_id == modelID, receipt.status == "ok" || receipt.status == "unloading" else {
             throw ProviderError.notVerified
         }
+    }
+
+    private func pendingModels(_ modelIDs: Set<String>, at target: ProviderTarget) async throws -> Set<String> {
+        var pending = modelIDs
         for attempt in 0..<3 {
+            if pending.isEmpty { break }
             if attempt > 0 { try await Task.sleep(for: .milliseconds(500)) }
-            guard let status = try? await currentStatus(target) else { return .pending }
-            if !status.loaded_models.contains(modelID) { return .verified }
+            guard let status = try? await currentStatus(target) else { break }
+            pending = modelIDs.intersection(status.loaded_models)
         }
-        return .pending
+        return pending
     }
 
     private func currentStatus(_ target: ProviderTarget) async throws -> Status {

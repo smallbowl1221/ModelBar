@@ -31,6 +31,10 @@ public enum ProviderKind: String, CaseIterable, Codable, Sendable, Identifiable 
         }
     }
 
+    public var acceptsAPIKey: Bool {
+        self == .omlx || self == .lmStudio || self == .llama
+    }
+
     public var allowsTermination: Bool {
         switch self {
         case .comfy, .ollama, .omlx, .oxlm: false

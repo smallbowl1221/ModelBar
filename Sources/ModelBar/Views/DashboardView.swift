@@ -243,6 +243,15 @@ struct ServiceView: View {
                         .disabled(service.state != .idle || model.performingRelease || model.pending != nil)
                 }
             }
+            if service.serviceUnload == .manual, service.models.count > 1 {
+                HStack {
+                    Text(model.t("已載入 \(service.models.count) 個模型", "\(service.models.count) models loaded"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(model.t("卸載全部模型", "Unload all models")) { model.releaseAllModels(service) }
+                        .disabled(model.performingRelease || model.pending != nil)
+                }
+            }
             ForEach(service.models) { item in
                 Divider()
                 modelRow(item)

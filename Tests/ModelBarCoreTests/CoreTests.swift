@@ -20,13 +20,18 @@ private actor StubHTTP: LocalHTTP {
         var body: Data?
     }
 
-    var responses: [String: [String]]
+    private var responses: [String: [String]]
+    private let errors: [String: ProviderError]
     private(set) var calls: [Call] = []
 
-    init(_ responses: [String: [String]]) { self.responses = responses }
+    init(_ responses: [String: [String]], errors: [String: ProviderError] = [:]) {
+        self.responses = responses
+        self.errors = errors
+    }
 
     func request(_ endpoint: LocalEndpoint, path: String, token: String?, body: Data?) throws -> Data {
         calls.append(Call(path: path, token: token, body: body))
+        if let error = errors[path] { throw error }
         guard let response = responses[path]?.first else { throw ProviderError.http(404) }
         responses[path]?.removeFirst()
         return Data(response.utf8)
@@ -118,7 +123,7 @@ private let queued = #"{"queue_running":[],"queue_pending":[["queued-workflow"]]
     let provider = OMLXProvider(http: http)
     let service = try await provider.scan(target)
     #expect(service.state == .busy)
-    let request = ReleaseRequest(service: service, modelID: "local-model", token: target.token)
+    let request = ReleaseRequest(service: service, selection: .model("local-model"), token: target.token)
     #expect(try await ServiceMonitor(http: http).unload(request) == .verified)
     let calls = await http.calls
     #expect(calls.map(\.path) == ["/api/status", "/v1/models/status", "/v1/models/local-model/unload",
@@ -134,6 +139,57 @@ private let queued = #"{"queue_running":[],"queue_pending":[["queued-workflow"]]
         .unload("local-model", at: ProviderTarget(endpoint: endpoint), confirmedDeferred: false)
     #expect(outcome == .pending)
     #expect(await http.calls.map(\.path) == ["/v1/models/local-model/unload", "/api/status"])
+}
+
+@Test(arguments: [true, false])
+func omlxKeepsOneCardForTheLauncherAndItsServer(authenticated: Bool) async throws {
+    let port: UInt16 = 8000
+    let launcher = omlxProcess(101, parent: 1, ports: [])
+    let server = omlxProcess(102, parent: 101, ports: [port])
+    let helper = omlxProcess(103, parent: 101, ports: [8001])
+    let http = authenticated
+        ? StubHTTP(["/api/status": [#"{"version":"0.8.6rc2","loaded_models":[]}"#]])
+        : StubHTTP(["/health": [#"{"pid":102,"engine_pool":{"loaded_count":0}}"#]],
+                   errors: ["/api/status": .http(401)])
+    let rows = await ServiceMonitor(http: http).scan(
+        kind: .omlx, adapter: OMLXProvider(http: http), settings: ProviderSettings(port: port),
+        token: nil, processes: [server, launcher, helper]
+    )
+    let service = try #require(rows.first)
+    #expect(rows.count == 1)
+    #expect(service.process?.id == server.id)
+    #expect(service.endpoint?.port == port)
+    #expect(service.evidence == .api)
+    #expect(service.detail == (authenticated ? nil : .http(401)))
+}
+
+@Test func omlxUnloadAllRefreshesTheListAndReportsEachOutcome() async throws {
+    let endpoint = try #require(LocalEndpoint(host: "localhost", port: 8000))
+    let displayed = #"{"version":"0.8.6rc2","loaded_models":["first","old"],"active_requests":1}"#
+    let atClick = #"{"version":"0.8.6rc2","loaded_models":["first","new","kept"],"active_requests":1}"#
+    let remaining = #"{"version":"0.8.6rc2","loaded_models":["kept"]}"#
+    let http = StubHTTP(["/api/status": [displayed, atClick, remaining],
+                         "/v1/models/status": [#"{"models":[]}"#],
+                         "/v1/models/first/unload": [#"{"status":"ok","model_id":"first"}"#],
+                         "/v1/models/new/unload": [#"{"status":"unloading","model_id":"new"}"#]],
+                        errors: ["/v1/models/kept/unload": .http(503)])
+    let service = try await OMLXProvider(http: http).scan(ProviderTarget(endpoint: endpoint))
+    #expect(service.state == .busy)
+    let request = ReleaseRequest(service: service, selection: .allModels, token: "fixture-token")
+    let results = try await ServiceMonitor(http: http).unloadAll(request)
+    #expect(results.map(\.name) == ["first", "new", "kept"])
+    #expect(results.map(\.outcome) == [.verified, .verified, nil])
+    #expect(results.map(\.error) == [nil, nil, .http(503)])
+    let actionCalls = await http.calls.dropFirst(2)
+    #expect(actionCalls.map(\.path) == ["/api/status", "/v1/models/first/unload",
+                                       "/v1/models/new/unload", "/v1/models/kept/unload", "/api/status"])
+    #expect(actionCalls.allSatisfy { $0.token == "fixture-token" })
+}
+
+private func omlxProcess(_ pid: Int32, parent: Int32, ports: [UInt16]) -> ProcessMetrics {
+    let id = ProcessIdentity(pid: pid, startSeconds: UInt64(pid), startMicroseconds: 0)
+    return ProcessMetrics(id: id, parent: parent, uid: 501, name: "oMLX", footprint: nil, resident: nil,
+                          cpuNanoseconds: nil, ports: ports, provider: .omlx)
 }
 
 @Test func processHintsDistinguishFrameworksAndPlainPython() {

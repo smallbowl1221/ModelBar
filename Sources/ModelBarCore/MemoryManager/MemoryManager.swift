@@ -3,14 +3,26 @@ import Foundation
 import ModelBarNative
 
 public struct ReleaseRequest: Sendable {
+    public enum Selection: Equatable, Sendable {
+        case service
+        case model(String)
+        case allModels
+    }
+
     public let service: ServiceSnapshot
-    public let modelID: String?
+    public let selection: Selection
     public let token: String?
     public let confirmedDeferred: Bool
 
-    public init(service: ServiceSnapshot, modelID: String? = nil, token: String? = nil, confirmedDeferred: Bool = false) {
+    var modelID: String? {
+        if case let .model(id) = selection { return id }
+        return nil
+    }
+
+    public init(service: ServiceSnapshot, selection: Selection = .service, token: String? = nil,
+                confirmedDeferred: Bool = false) {
         self.service = service
-        self.modelID = modelID
+        self.selection = selection
         self.token = token
         self.confirmedDeferred = confirmedDeferred
     }
@@ -47,8 +59,12 @@ public actor MemoryManager {
         for request in requests {
             let name = request.service.models.first { $0.id == request.modelID }?.name ?? request.service.kind.name
             do {
-                let outcome = try await services.unload(request)
-                results.append(ReleaseResult(name: name, outcome: outcome, error: nil))
+                if request.selection == .allModels {
+                    results += try await services.unloadAll(request)
+                } else {
+                    let outcome = try await services.unload(request)
+                    results.append(ReleaseResult(name: name, outcome: outcome, error: nil))
+                }
             } catch {
                 results.append(ReleaseResult(name: name, outcome: nil, error: error as? ProviderError ?? .notVerified))
             }

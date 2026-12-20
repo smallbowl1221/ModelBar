@@ -29,7 +29,10 @@ final class DashboardModel {
     var loginStatus = SMAppService.mainApp.status
     var settingsMessage: String?
     private(set) var tokens: [ProviderKind: String] = [:]
+    private(set) var credentialsLoaded = false
+    private(set) var credentialErrors: [ProviderKind: String] = [:]
     @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let credentials = KeychainCredentials()
     @ObservationIgnored private let system = SystemMonitor()
     @ObservationIgnored private let scanner = ServiceMonitor()
     @ObservationIgnored private lazy var memory = MemoryManager(system: system, services: scanner)
@@ -58,6 +61,7 @@ final class DashboardModel {
         preferences = stored
         startSystem()
         startServices()
+        loadCredentials()
     }
 
     func t(_ chinese: String, _ english: String) -> String {
@@ -132,12 +136,43 @@ final class DashboardModel {
         }
     }
 
-    func saveProvider(_ kind: ProviderKind, settings: ProviderSettings, token: String?) {
-        preferences.setProvider(kind, settings)
-        if let token {
-            tokens[kind] = token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : token
-            startServices()
+    private func loadCredentials() {
+        Task { [weak self, credentials] in
+            var saved: [ProviderKind: String] = [:]
+            for kind in ProviderKind.allCases where kind.acceptsAPIKey {
+                do {
+                    saved[kind] = try await credentials.apiKey(for: kind)
+                } catch {
+                    self?.credentialErrors[kind] = error.localizedDescription
+                }
+            }
+            guard let self else { return }
+            tokens = saved
+            credentialsLoaded = true
+            if !saved.isEmpty { startServices() }
         }
+    }
+
+    func saveProvider(_ kind: ProviderKind, settings: ProviderSettings, token: String) async -> Bool {
+        let settingsChanged = preferences.provider(kind) != settings
+        if kind.acceptsAPIKey {
+            guard credentialsLoaded else { return false }
+            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = trimmed.isEmpty ? nil : trimmed
+            if value != tokens[kind] {
+                do {
+                    try await credentials.setAPIKey(value, for: kind)
+                    tokens[kind] = value
+                    credentialErrors[kind] = nil
+                } catch {
+                    credentialErrors[kind] = error.localizedDescription
+                    return false
+                }
+            }
+        }
+        preferences.setProvider(kind, settings)
+        if !settingsChanged { startServices() }
+        return true
     }
 
     func setNotifications(_ enabled: Bool) {
@@ -173,12 +208,18 @@ final class DashboardModel {
             let token = tokens[service.kind]
             if service.serviceUnload == .idleOnly { return [ReleaseRequest(service: service, token: token)] }
             return service.models.filter { $0.state == .idle && $0.unload == .idleOnly }.map {
-                ReleaseRequest(service: service, modelID: $0.id, token: token)
+                ReleaseRequest(service: service, selection: .model($0.id), token: token)
             }
         }
     }
 
     func releaseIdle() { execute(eligible(services)) }
+
+    func releaseAllModels(_ service: ServiceSnapshot) {
+        guard let current = services.first(where: { $0.id == service.id }), current.serviceUnload == .manual,
+              preferences.provider(current.kind).enabled else { return }
+        execute([ReleaseRequest(service: current, selection: .allModels, token: tokens[current.kind])])
+    }
 
     func release(_ service: ServiceSnapshot, item: DetectedModel? = nil) {
         guard let current = services.first(where: { $0.id == service.id }),
@@ -189,13 +230,14 @@ final class DashboardModel {
                 pending = .deferred(current, currentItem)
                 return
             case .manual:
-                execute([ReleaseRequest(service: current, modelID: currentItem.id, token: tokens[current.kind])])
+                execute([ReleaseRequest(service: current, selection: .model(currentItem.id), token: tokens[current.kind])])
                 return
             default:
                 break
             }
         }
-        execute(eligible([current]).filter { $0.modelID == item?.id })
+        let selection = item.map { ReleaseRequest.Selection.model($0.id) } ?? .service
+        execute(eligible([current]).filter { $0.selection == selection })
     }
 
     func confirm(_ operation: Confirmation) {
@@ -204,7 +246,7 @@ final class DashboardModel {
         case let .deferred(service, item):
             guard let current = services.first(where: { $0.id == service.id }),
                   preferences.provider(current.kind).enabled else { return }
-            execute([ReleaseRequest(service: current, modelID: item.id, token: tokens[current.kind],
+            execute([ReleaseRequest(service: current, selection: .model(item.id), token: tokens[current.kind],
                                     confirmedDeferred: true)])
         case let .terminate(service):
             guard let current = services.first(where: { $0.id == service.id }),
